@@ -122,6 +122,35 @@ describe('Bordfeed Trigger', () => {
 		expect(mock.requests[0].qs).not.toHaveProperty('since', 'last_poll');
 	});
 
+	it('first poll with emit on that hits the cap saves no continuation and later polls use a normal window', async () => {
+		const pages = [
+			feedJobsPage([job('hist-1', '2025-06-01T00:00:00.000Z'), job('hist-2', '2025-06-02T00:00:00.000Z')], 'cursor-2'),
+			feedJobsPage([job('new-1', '2026-01-01T12:30:00.000Z')]),
+		];
+		const mock = createPollContext({
+			parameters: {
+				options: { emitOnFirstPoll: true, maxJobsPerPoll: 2 },
+			},
+			responder: () => ok(pages.shift() ?? feedJobsPage([])),
+		});
+		const trigger = new BordfeedTrigger();
+
+		expect(ids(await trigger.poll.call(mock.context))).toEqual(['hist-1', 'hist-2']);
+		expect(mock.requests).toHaveLength(1);
+		expect(mock.requests[0].qs).not.toHaveProperty('since');
+		// History older than activation minus overlap is pruned from seen, since no normal window can return it.
+		expect(savedState(mock.staticData)).toMatchObject({ watermark: ACTIVATED_AT, seen: [] });
+		expect(savedState(mock.staticData)).not.toHaveProperty('continuation');
+
+		expect(ids(await trigger.poll.call(mock.context))).toEqual(['new-1']);
+		expect(mock.requests).toHaveLength(2);
+		expect(mock.requests[1].qs).toMatchObject({ since: '2026-01-01T11:55:00.000Z', since_field: 'first_visible' });
+		expect(mock.requests[1].qs).not.toHaveProperty('cursor');
+		expect(mock.requests[1].qs).not.toHaveProperty('offset');
+		expect(savedState(mock.staticData).continuation).toBeUndefined();
+		expect(savedState(mock.staticData).watermark).toBe('2026-01-01T12:30:00.000Z');
+	});
+
 	it('second poll sends watermark minus five minutes and since_field, never last_poll', async () => {
 		const mock = createPollContext({
 			staticData: state('2026-01-01T12:00:00.000Z', ['old-job']),

@@ -251,8 +251,9 @@ export class BordfeedTrigger implements INodeType {
 		const currentFeeds = isRecord(staticData.feeds) ? staticData.feeds : {};
 		const previousState = readState(currentFeeds[feedId], sinceField);
 		const firstPoll = previousState === undefined;
+		const pollStartedAt = new Date().toISOString();
 		// On the first poll this is the activation time. Later polls keep the saved watermark.
-		const watermarkBase = previousState?.watermark ?? new Date().toISOString();
+		const watermarkBase = previousState?.watermark ?? pollStartedAt;
 		// The sequence changes Idempotency-Key between successful polls, so a watermark that stays put does not replay a cached response.
 		const pollSequence = typeof staticData.pollSequence === 'number' ? staticData.pollSequence : 0;
 		const keyScope = `s${pollSequence}`;
@@ -350,6 +351,8 @@ export class BordfeedTrigger implements INodeType {
 			fetched = await runWindow(undefined, true);
 		}
 		const { result, since, windowMax } = fetched;
+		// A window with no since is the first-poll emit window. It reads history with no saved position, so it must not be resumed.
+		const firstEmitWindow = since === undefined;
 
 		const emittedSet = new Set<string>();
 		const emittedJobs = result.items.filter((job) => {
@@ -367,12 +370,15 @@ export class BordfeedTrigger implements INodeType {
 
 		// A poll that stopped early keeps the watermark and saves its place. Only a drained window moves the watermark.
 		let nextWatermark = watermarkBase;
-		if (!useSharedLastPoll && result.exhausted && windowMax !== undefined) {
+		if (firstEmitWindow) {
+			// Jobs older than activation were emitted up to the cap. Start normal windows at activation, not at the history.
+			nextWatermark = pollStartedAt;
+		} else if (!useSharedLastPoll && result.exhausted && windowMax !== undefined) {
 			if (new Date(windowMax).getTime() > new Date(nextWatermark).getTime()) {
 				nextWatermark = windowMax;
 			}
 		}
-		const stoppedEarly = !result.exhausted && !result.truncated;
+		const stoppedEarly = !firstEmitWindow && !result.exhausted && !result.truncated;
 		if (stoppedEarly) {
 			this.logger.warn(
 				'The poll reached its job or page limit before pagination finished. The next poll resumes from where this one stopped.',

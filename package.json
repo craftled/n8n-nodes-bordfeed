@@ -27,7 +27,8 @@
   },
   "files": [
     "dist",
-    "!dist/tsconfig.tsbuildinfo"
+    "!dist/tsconfig.tsbuildinfo",
+    "templates"
   ],
   "n8n": {
     "n8nNodesApiVersion": 1,

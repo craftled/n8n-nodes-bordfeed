@@ -14,6 +14,7 @@ import { toBordfeedError } from './shared/errors';
 import { locatorValue, searchFeeds } from './shared/listSearch';
 import { paginateCursorOrOffset, type BordfeedPage } from './shared/paginate';
 import {
+	dedupeKey,
 	idempotencyKey,
 	laterTimestamp,
 	maxJobTimestamp,
@@ -43,6 +44,8 @@ function readContinuation(value: unknown): FeedContinuation | undefined {
 		offset: typeof value.offset === 'number' ? value.offset : undefined,
 		since: typeof value.since === 'string' ? value.since : undefined,
 		maxTimestamp: typeof value.maxTimestamp === 'string' ? value.maxTimestamp : undefined,
+		emitHistory: value.emitHistory === true ? true : undefined,
+		activatedAt: typeof value.activatedAt === 'string' ? value.activatedAt : undefined,
 	};
 }
 
@@ -62,16 +65,14 @@ function readState(value: unknown, sinceField: SinceField): FeedTriggerState | u
 	};
 }
 
-function jobIds(jobs: IDataObject[]): string[] {
-	return jobs.map((job) => job.id).filter((id): id is string => typeof id === 'string');
+function dedupeKeys(jobs: IDataObject[], sinceField: SinceField): string[] {
+	return jobs.map((job) => dedupeKey(job, sinceField)).filter((key): key is string => key !== undefined);
 }
 
-// A saved position that relies on the shared marker is only valid with a cursor or offset, because the marker has moved.
+// A continuation saved with since=last_poll came from an earlier build. Its marker has moved, so it is never resumed.
+// Any other saved position keeps its own since, including an omitted one, so the window it belongs to does not move.
 function isResumable(continuation: FeedContinuation | undefined): continuation is FeedContinuation {
-	if (continuation === undefined) {
-		return false;
-	}
-	return continuation.since !== 'last_poll' || continuation.cursor !== undefined || continuation.offset !== undefined;
+	return continuation !== undefined && continuation.since !== 'last_poll';
 }
 
 function isCursorRejected(error: unknown): boolean {
@@ -238,6 +239,25 @@ export class BordfeedTrigger implements INodeType {
 			};
 		};
 
+		// Reads the feed snapshot. This is not a jobs poll, so it does not move the shared marker.
+		const readSharedSince = async (): Promise<string | undefined> => {
+			const response = (await this.helpers.httpRequestWithAuthentication.call(this, 'bordfeedApi', {
+				baseURL: BASE_URL,
+				url: `/feeds/${encodeURIComponent(feedId)}`,
+				method: 'GET',
+				headers: DEFAULT_HEADERS,
+				json: true,
+				returnFullResponse: true,
+				ignoreHttpStatusErrors: true,
+			})) as IN8nHttpFullResponse;
+			if (response.statusCode >= 400) {
+				throw toBordfeedError(this.getNode(), response);
+			}
+			const body = isRecord(response.body) ? response.body : {};
+			const feed = isRecord(body.data) ? body.data : {};
+			return typeof feed.last_poll_at === 'string' ? feed.last_poll_at : undefined;
+		};
+
 		if (this.getMode() === 'manual') {
 			const keyWatermark = new Date().toISOString();
 			const page = await requestJobs({ limit: 5 }, 1, keyWatermark, 'manual');
@@ -266,12 +286,12 @@ export class BordfeedTrigger implements INodeType {
 		};
 
 		if (firstPoll && !emitOnFirstPoll) {
-			// The first page only seeds seen ids. Its job timestamps are ignored, so an old search best match cannot become the watermark.
+			// The first page only seeds seen keys. Its job timestamps are ignored, so an old search best match cannot become the watermark.
 			const page = await requestJobs({ limit: 1 }, 1, watermarkBase, keyScope);
 			saveState({
 				watermark: watermarkBase,
 				sinceField,
-				seen: jobIds(page.data),
+				seen: dedupeKeys(page.data, sinceField),
 			});
 			return null;
 		}
@@ -279,21 +299,32 @@ export class BordfeedTrigger implements INodeType {
 		const seenBefore = new Set(previousState?.seen ?? []);
 		const savedPosition = previousState?.continuation;
 		const continuation = isResumable(savedPosition) ? savedPosition : undefined;
+		// Activation time. A draining first-poll emit window keeps it as the watermark until the window is exhausted.
+		const activatedAt = continuation?.activatedAt ?? watermarkBase;
 
-		const runWindow = async (resume: FeedContinuation | undefined, restart: boolean) => {
-			const since = resume !== undefined
-				? resume.since
-				: useSharedLastPoll
-					? 'last_poll'
-					: firstPoll
+		// `window` is the saved position of the window being read. Undefined starts a fresh window.
+		// `restart` drops the saved cursor or offset and reads the same window from its first page.
+		const runWindow = async (window: FeedContinuation | undefined, restart: boolean) => {
+			let since: string | undefined;
+			let emitHistory: boolean;
+			if (window !== undefined) {
+				since = window.since;
+				emitHistory = window.emitHistory === true;
+			} else {
+				// A fresh shared window snapshots last_poll_at once. Every page of the window uses that timestamp.
+				since = useSharedLastPoll
+					? await readSharedSince()
+					: firstPoll && emitOnFirstPoll
 						? undefined
 						: subtractOverlap(watermarkBase);
-			const sharedSince = since === 'last_poll';
+				emitHistory = since === undefined && firstPoll && emitOnFirstPoll;
+			}
 			const windowScope = restart ? `${keyScope}r` : keyScope;
-			const countedIds = new Set<string>();
+			const start = restart ? {} : { cursor: window?.cursor, offset: window?.offset };
+			const countedKeys = new Set<string>();
 			let newCount = 0;
 			const result = await paginateCursorOrOffset<IDataObject>({
-				start: { cursor: resume?.cursor, offset: resume?.offset },
+				start,
 				fetchPage: async (token) => {
 					const remaining = Math.max(maxJobsPerPoll - newCount, 1);
 					const qs: IDataObject = {
@@ -305,12 +336,8 @@ export class BordfeedTrigger implements INodeType {
 					} else if (token.offset !== undefined) {
 						qs.offset = token.offset;
 					}
-					if (sharedSince) {
-						// The shared marker moves on the first page, so only a fresh window sends since=last_poll.
-						if (token.page === 1 && resume === undefined) {
-							qs.since = 'last_poll';
-						}
-					} else if (since !== undefined) {
+					// Every page uses the window's since. The shared marker is never sent, because page 1 moves it.
+					if (since !== undefined) {
 						qs.since = since;
 					}
 					return requestJobs(qs, token.page, watermarkBase, windowScope);
@@ -318,12 +345,12 @@ export class BordfeedTrigger implements INodeType {
 				limit: maxJobsPerPoll,
 				// Only new jobs count toward the cap. Already-emitted jobs do not use up the budget.
 				countsTowardLimit: (job) => {
-					const id = job.id;
-					if (typeof id === 'string') {
-						if (seenBefore.has(id) || countedIds.has(id)) {
+					const key = dedupeKey(job, sinceField);
+					if (key !== undefined) {
+						if (seenBefore.has(key) || countedKeys.has(key)) {
 							return false;
 						}
-						countedIds.add(id);
+						countedKeys.add(key);
 					}
 					newCount += 1;
 					return true;
@@ -336,7 +363,8 @@ export class BordfeedTrigger implements INodeType {
 			return {
 				result,
 				since,
-				windowMax: laterTimestamp(resume?.maxTimestamp, maxJobTimestamp(result.items, sinceField)),
+				emitHistory,
+				windowMax: emitHistory ? undefined : laterTimestamp(window?.maxTimestamp, maxJobTimestamp(result.items, sinceField)),
 			};
 		};
 
@@ -347,58 +375,64 @@ export class BordfeedTrigger implements INodeType {
 			if (continuation === undefined || !isCursorRejected(error)) {
 				throw error instanceof NodeApiError ? error : new NodeApiError(this.getNode(), error as JsonObject);
 			}
-			this.logger.warn('Bordfeed rejected the saved poll position. Starting a new window from the watermark.');
-			fetched = await runWindow(undefined, true);
+			this.logger.warn('Bordfeed rejected the saved poll position. Reading the same window again from its first page.');
+			fetched = await runWindow(continuation, true);
 		}
-		const { result, since, windowMax } = fetched;
-		// A window with no since is the first-poll emit window. It reads history with no saved position, so it must not be resumed.
-		const firstEmitWindow = since === undefined;
+		const { result, since, emitHistory, windowMax } = fetched;
 
 		const emittedSet = new Set<string>();
 		const emittedJobs = result.items.filter((job) => {
-			const id = job.id;
-			if (typeof id !== 'string') {
+			const key = dedupeKey(job, sinceField);
+			if (key === undefined) {
 				return true;
 			}
-			if (seenBefore.has(id) || emittedSet.has(id)) {
+			if (seenBefore.has(key) || emittedSet.has(key)) {
 				return false;
 			}
-			emittedSet.add(id);
+			emittedSet.add(key);
 			return true;
 		});
-		const emittedIds = jobIds(emittedJobs);
+		const emittedKeys = dedupeKeys(emittedJobs, sinceField);
 
-		// A poll that stopped early keeps the watermark and saves its place. Only a drained window moves the watermark.
+		// A poll that stopped early keeps its place. Only a drained window moves the watermark.
 		let nextWatermark = watermarkBase;
-		if (firstEmitWindow) {
-			// Jobs older than activation were emitted up to the cap. Start normal windows at activation, not at the history.
-			nextWatermark = pollStartedAt;
+		if (emitHistory) {
+			// The emit window reads history, so the watermark stays at activation. When it drains, normal windows start there.
+			nextWatermark = activatedAt;
 		} else if (!useSharedLastPoll && result.exhausted && windowMax !== undefined) {
 			if (new Date(windowMax).getTime() > new Date(nextWatermark).getTime()) {
 				nextWatermark = windowMax;
 			}
 		}
-		const stoppedEarly = !firstEmitWindow && !result.exhausted && !result.truncated;
+		const stoppedEarly = !result.exhausted && !result.truncated;
 		if (stoppedEarly) {
-			this.logger.warn(
-				'The poll reached its job or page limit before pagination finished. The next poll resumes from where this one stopped.',
-			);
+			if (emitHistory) {
+				this.logger.warn(
+					'Remaining first-poll history will be emitted on later polls, each bounded by Max Jobs Per Poll. Each new full job costs 1 credit.',
+				);
+			} else {
+				this.logger.warn(
+					'The poll reached its job or page limit before pagination finished. The next poll resumes from where this one stopped.',
+				);
+			}
 		}
 		const nextContinuation: FeedContinuation | undefined = stoppedEarly
 			? {
 					cursor: result.nextCursor,
 					offset: result.nextOffset,
 					since,
-					maxTimestamp: windowMax,
+					maxTimestamp: emitHistory ? undefined : windowMax,
+					...(emitHistory ? { emitHistory: true, activatedAt } : {}),
 				}
 			: undefined;
 
+		// The emit window reads history older than the cutoff, so it does not prune seen keys.
 		const nextSeen = mergeSeenIds(
 			previousState?.seen ?? [],
-			emittedIds,
+			emittedKeys,
 			result.items,
 			sinceField,
-			subtractOverlap(nextWatermark),
+			emitHistory ? undefined : subtractOverlap(nextWatermark),
 		);
 		saveState({
 			watermark: nextWatermark,

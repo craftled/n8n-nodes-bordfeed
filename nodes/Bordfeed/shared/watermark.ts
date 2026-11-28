@@ -7,6 +7,10 @@ export interface FeedContinuation {
 	offset?: number;
 	since?: string;
 	maxTimestamp?: string;
+	// Set while the first-poll emit window (history read with no since) is still draining.
+	emitHistory?: boolean;
+	// The activation time saved by the first emit poll. The watermark moves to it when that window is exhausted.
+	activatedAt?: string;
 }
 
 export interface FeedTriggerState {
@@ -57,29 +61,63 @@ export function maxJobTimestamp(jobs: IDataObject[], sinceField: SinceField): st
 	return max;
 }
 
+// Dedupe key for a job. In updated mode a job is new again when its timestamp changes, so the key is id#timestamp.
+// Other since fields dedupe by id alone.
+export function dedupeKey(job: IDataObject, sinceField: SinceField): string | undefined {
+	const id = job.id;
+	if (typeof id !== 'string') {
+		return undefined;
+	}
+	if (sinceField !== 'updated') {
+		return id;
+	}
+	const timestamp = jobTimestamp(job, sinceField);
+	return timestamp === undefined ? id : `${id}#${timestamp}`;
+}
+
+// Timestamp part of an updated-mode key, or undefined for an id-only key.
+function keyTimestamp(key: string): number | undefined {
+	const separator = key.lastIndexOf('#');
+	if (separator < 0) {
+		return undefined;
+	}
+	const time = new Date(key.slice(separator + 1)).getTime();
+	return Number.isNaN(time) ? undefined : time;
+}
+
+// cutoffIso undefined skips pruning. Used for the first-poll emit window, which reads history older than the cutoff.
 export function mergeSeenIds(
 	previousSeen: string[],
-	emittedIds: string[],
+	emittedKeys: string[],
 	fetchedJobs: IDataObject[],
 	sinceField: SinceField,
-	cutoffIso: string,
+	cutoffIso: string | undefined,
 ): string[] {
-	const cutoff = new Date(cutoffIso).getTime();
-	const staleIds = new Set<string>();
-	for (const job of fetchedJobs) {
-		const id = typeof job.id === 'string' ? job.id : undefined;
-		const timestamp = jobTimestamp(job, sinceField);
-		if (id !== undefined && timestamp !== undefined && new Date(timestamp).getTime() < cutoff) {
-			staleIds.add(id);
+	const staleKeys = new Set<string>();
+	const cutoff = cutoffIso === undefined ? undefined : new Date(cutoffIso).getTime();
+	if (cutoff !== undefined) {
+		for (const job of fetchedJobs) {
+			const key = dedupeKey(job, sinceField);
+			const timestamp = jobTimestamp(job, sinceField);
+			if (key !== undefined && timestamp !== undefined && new Date(timestamp).getTime() < cutoff) {
+				staleKeys.add(key);
+			}
 		}
 	}
 	const merged: string[] = [];
 	const present = new Set<string>();
-	for (const id of [...previousSeen, ...emittedIds]) {
-		if (!staleIds.has(id) && !present.has(id)) {
-			present.add(id);
-			merged.push(id);
+	for (const key of [...previousSeen, ...emittedKeys]) {
+		if (present.has(key) || staleKeys.has(key)) {
+			continue;
 		}
+		if (cutoff !== undefined && sinceField === 'updated') {
+			const time = keyTimestamp(key);
+			if (time !== undefined && time < cutoff) {
+				continue;
+			}
+		}
+		present.add(key);
+		merged.push(key);
 	}
 	return merged.slice(-MAX_SEEN_IDS);
 }

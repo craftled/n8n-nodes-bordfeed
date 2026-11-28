@@ -129,4 +129,16 @@ describe('Feed operations', () => {
 		);
 		expect(output.map((item) => item.json)).toEqual([{ id: 'job-1' }, { id: 'job-2' }]);
 	});
+
+	it('does not mark mode-specific create fields as required', () => {
+		const description = new Bordfeed().description;
+		const fields = description.properties.filter(
+			(property) => property.name === 'description' || property.name === 'templateId',
+		);
+		expect(fields.length).toBeGreaterThan(0);
+		for (const field of fields) {
+			expect(field.required).not.toBe(true);
+		}
+	});
+
 });

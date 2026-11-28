@@ -234,7 +234,6 @@ export const feedDescription: INodeProperties[] = [
 		name: 'description',
 		type: 'string',
 		default: '',
-		required: true,
 		typeOptions: {
 			rows: 4,
 		},
@@ -252,7 +251,6 @@ export const feedDescription: INodeProperties[] = [
 		name: 'templateId',
 		type: 'string',
 		default: '',
-		required: true,
 		displayOptions: {
 			show: {
 				resource: ['feed'],

@@ -178,8 +178,7 @@ export class BordfeedTrigger implements INodeType {
 								useSharedLastPoll: [true],
 							},
 						},
-						// eslint-disable-next-line n8n-nodes-base/node-param-description-lowercase-first-char -- Keep the exact API parameter name lowercase.
-						description: 'since=last_poll is shared by every consumer of this feed (webhooks, email digests, exports, MCP poll_feed, other pollers). Every successful first-page poll moves the marker, with this option on or off. This option only controls whether this trigger reads from the marker. Turning it on means this trigger and those consumers take new jobs from each other. Leave it off unless this workflow is the only consumer. Leaving it off does not stop this trigger from moving the marker.',
+						description: 'The shared last_poll marker is used by every consumer of this feed (webhooks, email digests, exports, MCP poll_feed, other pollers). Every successful first-page poll moves the marker, with this option on or off. This option only controls whether this trigger reads from the marker. Turning it on means this trigger and those consumers take new jobs from each other. Leave it off unless this workflow is the only consumer. Leaving it off does not stop this trigger from moving the marker.',
 					},
 				],
 			},

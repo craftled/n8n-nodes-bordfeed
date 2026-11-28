@@ -61,7 +61,7 @@ const feedIdProperty: INodeProperties = {
 			name: 'id',
 			type: 'string',
 			default: '',
-			placeholder: 'e.g. 01JABC...',
+			placeholder: 'e.g. 11111111-1111-4111-8111-111111111111',
 		},
 		] as unknown as INodeProperties['modes'],
 };

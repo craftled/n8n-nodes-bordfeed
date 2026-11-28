@@ -1,0 +1,273 @@
+import './setup';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDataObject, IPollFunctions } from 'n8n-workflow';
+import { BordfeedTrigger } from '../nodes/Bordfeed/BordfeedTrigger.node';
+import { MAX_SEEN_IDS, mergeSeenIds } from '../nodes/Bordfeed/shared/watermark';
+import { feedJobsPage, job, jsonResponse, testNode } from './helpers';
+
+interface MockContext {
+	context: IPollFunctions;
+	staticData: IDataObject;
+	requests: Array<Record<string, unknown>>;
+	warn: ReturnType<typeof vi.fn>;
+}
+
+function createPollContext(options: {
+	parameters?: Record<string, unknown>;
+	staticData?: IDataObject;
+	mode?: string;
+	responder: (request: Record<string, unknown>, callNumber: number) => unknown;
+}): MockContext {
+	const parameters = {
+		feedId: 'feed-12345678-aaaa',
+		sinceField: 'first_visible',
+		options: {},
+		...options.parameters,
+	};
+	const staticData = options.staticData ?? {};
+	const requests: Array<Record<string, unknown>> = [];
+	const warn = vi.fn();
+	const httpRequestWithAuthentication = vi.fn(async (_credentialsType: string, request: Record<string, unknown>) => {
+		requests.push(request);
+		return options.responder(request, requests.length);
+	});
+	const context = {
+		getNodeParameter(name: string, fallbackValue?: unknown) {
+			return Object.prototype.hasOwnProperty.call(parameters, name) ? parameters[name] : fallbackValue;
+		},
+		getMode() {
+			return options.mode ?? 'trigger';
+		},
+		getWorkflowStaticData() {
+			return staticData;
+		},
+		getNode() {
+			return testNode;
+		},
+		helpers: {
+			httpRequestWithAuthentication,
+		},
+		logger: {
+			warn,
+		},
+	} as unknown as IPollFunctions;
+	return { context, staticData, requests, warn };
+}
+
+function ok(body: unknown, statusCode = 200, headers = {}) {
+	return jsonResponse(body, statusCode, headers);
+}
+
+function state(watermark: string, seen: string[] = [], sinceField = 'first_visible') {
+	return {
+		feeds: {
+			'feed-12345678-aaaa': {
+				watermark,
+				sinceField,
+				seen,
+			},
+		},
+	};
+}
+
+function savedState(staticData: IDataObject, feedId = 'feed-12345678-aaaa') {
+	return (staticData.feeds as IDataObject)[feedId] as IDataObject;
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+});
+
+describe('Bordfeed Trigger', () => {
+	it('first poll with emit off records a watermark and emits nothing', async () => {
+		const timestamp = '2026-01-01T12:00:00.000Z';
+		const mock = createPollContext({
+			responder: () => ok(feedJobsPage([job('job-1', timestamp)])),
+		});
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result).toBeNull();
+		expect(mock.requests).toHaveLength(1);
+		expect(mock.requests[0].qs).toMatchObject({ limit: 1 });
+		expect(mock.requests[0].qs).not.toHaveProperty('since');
+		expect(savedState(mock.staticData)).toMatchObject({
+			watermark: timestamp,
+			sinceField: 'first_visible',
+			seen: ['job-1'],
+		});
+	});
+
+	it('first poll with emit on emits capped jobs', async () => {
+		const mock = createPollContext({
+			parameters: {
+				options: { emitOnFirstPoll: true, maxJobsPerPoll: 2 },
+			},
+			responder: () =>
+				ok(feedJobsPage([job('job-1', '2026-01-01T10:00:00.000Z'), job('job-2', '2026-01-01T11:00:00.000Z')], 'cursor-2')),
+		});
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result?.[0].map((item) => item.json.id)).toEqual(['job-1', 'job-2']);
+		expect(mock.requests).toHaveLength(1);
+		expect(mock.requests[0].qs).not.toHaveProperty('since', 'last_poll');
+	});
+
+	it('second poll sends watermark minus five minutes and since_field, never last_poll', async () => {
+		const mock = createPollContext({
+			staticData: state('2026-01-01T12:00:00.000Z', ['old-job']),
+			responder: () => ok(feedJobsPage([])),
+		});
+		await new BordfeedTrigger().poll.call(mock.context);
+		expect(mock.requests[0].qs).toMatchObject({
+			since: '2026-01-01T11:55:00.000Z',
+			since_field: 'first_visible',
+		});
+		expect(mock.requests[0].qs?.since).not.toBe('last_poll');
+	});
+
+	it('dedupes a same-timestamp job and emits a new same-timestamp id', async () => {
+		const timestamp = '2026-01-01T12:00:00.000Z';
+		const mock = createPollContext({
+			staticData: state(timestamp, ['job-a']),
+			responder: () => ok(feedJobsPage([job('job-a', timestamp), job('job-b', timestamp)])),
+		});
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result?.[0].map((item) => item.json.id)).toEqual(['job-b']);
+		expect(savedState(mock.staticData).seen).toEqual(['job-a', 'job-b']);
+		expect(savedState(mock.staticData).watermark).toBe(timestamp);
+	});
+
+	it('advances the watermark when paging is exhausted', async () => {
+		const mock = createPollContext({
+			staticData: state('2026-01-01T12:00:00.000Z'),
+			responder: () => ok(feedJobsPage([job('job-new', '2026-01-01T12:10:00.000Z')])),
+		});
+		await new BordfeedTrigger().poll.call(mock.context);
+		expect(savedState(mock.staticData).watermark).toBe('2026-01-01T12:10:00.000Z');
+	});
+
+	it('keeps the watermark when the max job cap stops pagination', async () => {
+		const mock = createPollContext({
+			parameters: {
+				options: { maxJobsPerPoll: 1 },
+			},
+			staticData: state('2026-01-01T12:00:00.000Z'),
+			responder: () => ok(feedJobsPage([job('job-new', '2026-01-01T12:10:00.000Z')], null, 1)),
+		});
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result?.[0]).toHaveLength(1);
+		expect(savedState(mock.staticData).watermark).toBe('2026-01-01T12:00:00.000Z');
+		expect(mock.warn).toHaveBeenCalled();
+	});
+
+	it('a 402 error leaves state unchanged and exposes the top-up link', async () => {
+		const initialState = state('2026-01-01T12:00:00.000Z');
+		const before = JSON.stringify(initialState);
+		const mock = createPollContext({
+			staticData: initialState,
+			responder: () =>
+				ok(
+					{
+						error: {
+							code: 'insufficient_credits',
+							message: 'Not enough job credits',
+							balance_jobs: 0,
+							price_per_job_usd: 0.02,
+							topup_url: 'https://checkout.example/topup',
+						},
+						docs_url: 'https://bordfeed.com/docs/errors',
+						request_id: 'req_402',
+					},
+					402,
+				),
+		});
+		await expect(new BordfeedTrigger().poll.call(mock.context)).rejects.toThrow('https://checkout.example/topup');
+		expect(JSON.stringify(mock.staticData)).toBe(before);
+	});
+
+	it('a 429 error exposes retry seconds', async () => {
+		const mock = createPollContext({
+			staticData: state('2026-01-01T12:00:00.000Z'),
+			responder: () =>
+				ok(
+					{
+						error: { code: 'rate_limited', message: 'Too many requests', retry_after: 42 },
+						docs_url: 'https://bordfeed.com/docs/errors',
+						request_id: 'req_429',
+					},
+					429,
+				),
+		});
+		await expect(new BordfeedTrigger().poll.call(mock.context)).rejects.toThrow('42 seconds');
+	});
+
+	it('useSharedLastPoll sends last_poll on page 1 only', async () => {
+		const pages = [
+			feedJobsPage([job('job-1', '2026-01-01T12:01:00.000Z')], 'cursor-2'),
+			feedJobsPage([job('job-2', '2026-01-01T12:02:00.000Z')]),
+		];
+		const mock = createPollContext({
+			parameters: {
+				options: { useSharedLastPoll: true },
+			},
+			staticData: state('2026-01-01T12:00:00.000Z'),
+			responder: () => ok(pages.shift() ?? feedJobsPage([])),
+		});
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result?.[0]).toHaveLength(2);
+		expect(mock.requests).toHaveLength(2);
+		expect(mock.requests[0].qs).toMatchObject({ since: 'last_poll' });
+		expect(mock.requests[1].qs).not.toHaveProperty('since');
+		expect(mock.requests[1].qs).toMatchObject({ since_field: 'first_visible' });
+	});
+
+	it('changing sinceField resets the saved feed state', async () => {
+		const timestamp = '2026-01-02T00:00:00.000Z';
+		const mock = createPollContext({
+			parameters: { sinceField: 'updated' },
+			staticData: state('2026-01-01T00:00:00.000Z', ['old'], 'created'),
+			responder: () => ok(feedJobsPage([job('newest', timestamp)])),
+		});
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result).toBeNull();
+		expect(mock.requests[0].qs).toMatchObject({ limit: 1 });
+		expect(savedState(mock.staticData)).toMatchObject({ sinceField: 'updated', watermark: timestamp });
+	});
+
+	it('manual mode returns sample jobs and does not touch state or use last_poll', async () => {
+		const mock = createPollContext({
+			mode: 'manual',
+			staticData: state('2026-01-01T00:00:00.000Z'),
+			responder: () => ok(feedJobsPage([job('manual-job')])),
+		});
+		const before = JSON.stringify(mock.staticData);
+		const result = await new BordfeedTrigger().poll.call(mock.context);
+		expect(result?.[0].map((item) => item.json.id)).toEqual(['manual-job']);
+		expect(mock.requests[0].qs).toEqual({ limit: 5 });
+		expect(JSON.stringify(mock.staticData)).toBe(before);
+	});
+
+	it('caps the seen id set at 2000 entries', () => {
+		const previous = Array.from({ length: MAX_SEEN_IDS }, (_, index) => `seen-${index}`);
+		const merged = mergeSeenIds(previous, ['new-id'], [], 'first_visible', '2026-01-01T00:00:00.000Z');
+		expect(merged).toHaveLength(MAX_SEEN_IDS);
+		expect(merged[0]).toBe('seen-1');
+		expect(merged.at(-1)).toBe('new-id');
+	});
+
+	it('sends valid page-scoped idempotency keys and client headers', async () => {
+		const pages = [feedJobsPage([job('job-1')], 'cursor-2'), feedJobsPage([job('job-2')])];
+		const mock = createPollContext({
+			parameters: {
+				options: { emitOnFirstPoll: true },
+			},
+			responder: () => ok(pages.shift() ?? feedJobsPage([])),
+		});
+		await new BordfeedTrigger().poll.call(mock.context);
+		for (const [index, request] of mock.requests.entries()) {
+			const headers = request.headers as IDataObject;
+			expect(headers['X-Bordfeed-Client']).toBe('n8n-bordfeed/0.1.0');
+			expect(headers['User-Agent']).toBe('n8n-nodes-bordfeed/0.1.0');
+			expect(String(headers['Idempotency-Key'])).toMatch(/^[A-Za-z0-9_.:-]{1,128}$/);
+			expect(String(headers['Idempotency-Key'])).toContain(`-p${index + 1}`);
+		}
+	});
+});

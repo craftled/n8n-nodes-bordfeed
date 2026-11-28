@@ -3,7 +3,14 @@
   "version": "0.1.0",
   "description": "n8n nodes for the Bordfeed job data API: search jobs, manage feeds, and trigger on new jobs.",
   "license": "MIT",
-  "homepage": "https://bordfeed.com/docs",
+  "homepage": "https://github.com/craftled/n8n-nodes-bordfeed#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/craftled/n8n-nodes-bordfeed.git"
+  },
+  "bugs": {
+    "url": "https://github.com/craftled/n8n-nodes-bordfeed/issues"
+  },
   "keywords": [
     "n8n-community-node-package",
     "n8n",
@@ -40,6 +47,9 @@
       "dist/nodes/Bordfeed/Bordfeed.node.js",
       "dist/nodes/Bordfeed/BordfeedTrigger.node.js"
     ]
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@n8n/node-cli": "^0.58.8",

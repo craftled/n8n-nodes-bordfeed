@@ -120,7 +120,7 @@ export class BordfeedTrigger implements INodeType {
 						displayName: 'By ID',
 						name: 'id',
 						type: 'string',
-						placeholder: 'Feed ID',
+						placeholder: 'e.g. 01JABC...',
 					},
 				],
 			},
@@ -148,8 +148,7 @@ export class BordfeedTrigger implements INodeType {
 						name: 'emitOnFirstPoll',
 						type: 'boolean',
 						default: false,
-						// eslint-disable-next-line n8n-nodes-base/node-param-description-boolean-without-whether -- Keep the exact option copy required for this package.
-						description: 'Emit jobs already in the feed on the first poll. Off: the first poll only records a starting point.',
+						description: 'Whether to emit jobs already in the feed on the first poll. When this is off, the first poll only records a starting point.',
 					},
 					{
 						displayName: 'Max Jobs Per Poll',

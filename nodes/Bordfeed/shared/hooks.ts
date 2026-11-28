@@ -14,6 +14,7 @@ import {
 	buildJobSearchQuery,
 } from './payloads';
 import { toBordfeedError } from './errors';
+import { SIMPLIFY_TARGETS, simplifyFeed, simplifyJob } from './simplify';
 
 function asDataObject(value: unknown): IDataObject {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -203,4 +204,26 @@ export async function exportOutput(
 		}
 	}
 	return items;
+}
+
+export async function mapDeleted(this: IExecuteSingleFunctions): Promise<INodeExecutionData[]> {
+	return [{ json: { deleted: true } }];
+}
+
+export async function maybeSimplify(
+	this: IExecuteSingleFunctions,
+	items: INodeExecutionData[],
+): Promise<INodeExecutionData[]> {
+	const resource = String(this.getNodeParameter('resource', ''));
+	const operation = String(this.getNodeParameter('operation', ''));
+	const shape = SIMPLIFY_TARGETS[`${resource}:${operation}`];
+	if (shape === undefined || this.getNodeParameter('simplify', false) !== true) {
+		return items;
+	}
+	if (resource === 'feed' && operation === 'export' && String(this.getNodeParameter('format', 'json')) !== 'json') {
+		return items;
+	}
+	return items.map((item) => ({
+		json: shape === 'job' ? simplifyJob(item.json) : simplifyFeed(item.json),
+	}));
 }

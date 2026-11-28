@@ -23,12 +23,13 @@ function operation(resource: string, value: string): INodePropertyOptions {
 }
 
 describe('Feed operations', () => {
-	it('maps all six feed operations to the right methods and paths', () => {
+	it('maps all seven feed operations to the right methods and paths', () => {
 		const expected = {
 			list: ['GET', '/feeds'],
 			get: ['GET', '/feeds/'],
 			create: ['POST', '/feeds'],
 			update: ['PATCH', '/feeds/'],
+			delete: ['DELETE', '/feeds/'],
 			getJobs: ['GET', '/jobs'],
 			export: ['GET', '/export'],
 		};

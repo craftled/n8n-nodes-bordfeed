@@ -1,6 +1,7 @@
 import { NodeConnectionTypes, type INodeType, type INodeTypeDescription } from 'n8n-workflow';
 import { jobDescription } from './resources/job';
 import { feedDescription } from './resources/feed';
+import { billingDescription } from './resources/billing';
 import { BASE_URL, DEFAULT_HEADERS } from './shared/constants';
 import { searchFeeds } from './shared/listSearch';
 
@@ -42,11 +43,16 @@ export class Bordfeed implements INodeType {
 						name: 'Feed',
 						value: 'feed',
 					},
+					{
+						name: 'Billing',
+						value: 'billing',
+					},
 				],
 				default: 'job',
 			},
 			...jobDescription,
 			...feedDescription,
+			...billingDescription,
 		],
 	};
 

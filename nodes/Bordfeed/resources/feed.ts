@@ -2,6 +2,8 @@ import type { INodeProperties } from 'n8n-workflow';
 import {
 	checkError,
 	exportOutput,
+	mapDeleted,
+	maybeSimplify,
 	prepareFeedCreateRequest,
 	prepareFeedExportRequest,
 	prepareFeedJobsRequest,
@@ -10,6 +12,7 @@ import {
 } from '../shared/hooks';
 import { bordfeedPagination } from '../shared/paginate';
 import { ROLE_FAMILY_VALUES } from '../shared/constants';
+import { simplifyProperty } from '../shared/simplify';
 
 const showOnlyForFeed = {
 	resource: ['feed'],
@@ -39,7 +42,7 @@ const feedIdProperty: INodeProperties = {
 	displayOptions: {
 		show: {
 			resource: ['feed'],
-			operation: ['get', 'update', 'getJobs', 'export'],
+			operation: ['get', 'update', 'delete', 'getJobs', 'export'],
 		},
 	},
 	modes: [
@@ -58,7 +61,7 @@ const feedIdProperty: INodeProperties = {
 			name: 'id',
 			type: 'string',
 			default: '',
-			placeholder: 'Feed ID',
+			placeholder: 'e.g. 01JABC...',
 		},
 		] as unknown as INodeProperties['modes'],
 };
@@ -84,14 +87,14 @@ export const feedDescription: INodeProperties[] = [
 						url: '/feeds',
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
 					},
 				},
 			},
 			{
 				name: 'Get',
 				value: 'get',
-				action: 'Get a feed',
+				action: 'Get feed',
 				description: 'Get feed details',
 				routing: {
 					request: {
@@ -99,14 +102,14 @@ export const feedDescription: INodeProperties[] = [
 						url: '=/feeds/{{ toPathSegment($parameter.feedId.value || $parameter.feedId) }}',
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
 					},
 				},
 			},
 			{
 				name: 'Create',
 				value: 'create',
-				action: 'Create a feed',
+				action: 'Create feed',
 				description: 'Create a saved feed',
 				routing: {
 					request: {
@@ -117,14 +120,14 @@ export const feedDescription: INodeProperties[] = [
 						preSend: [prepareFeedCreateRequest],
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
 					},
 				},
 			},
 			{
 				name: 'Update',
 				value: 'update',
-				action: 'Update a feed',
+				action: 'Update feed',
 				description: 'Update selected fields on a saved feed',
 				routing: {
 					request: {
@@ -135,7 +138,22 @@ export const feedDescription: INodeProperties[] = [
 						preSend: [prepareFeedUpdateRequest],
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
+					},
+				},
+			},
+			{
+				name: 'Delete',
+				value: 'delete',
+				action: 'Delete feed',
+				description: 'Delete a saved feed permanently',
+				routing: {
+					request: {
+						method: 'DELETE',
+						url: '=/feeds/{{ toPathSegment($parameter.feedId.value || $parameter.feedId) }}',
+					},
+					output: {
+						postReceive: [checkError, mapDeleted],
 					},
 				},
 			},
@@ -153,14 +171,14 @@ export const feedDescription: INodeProperties[] = [
 						preSend: [prepareFeedJobsRequest],
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
 					},
 				},
 			},
 			{
 				name: 'Export',
 				value: 'export',
-				action: 'Export a feed',
+				action: 'Export feed',
 				description: 'Export jobs from a saved feed. Export moves the feed shared last_poll marker.',
 				routing: {
 					request: {
@@ -171,7 +189,7 @@ export const feedDescription: INodeProperties[] = [
 						preSend: [prepareFeedExportRequest],
 					},
 					output: {
-						postReceive: [checkError, exportOutput],
+						postReceive: [checkError, exportOutput, maybeSimplify],
 					},
 				},
 			},
@@ -367,7 +385,7 @@ export const feedDescription: INodeProperties[] = [
 		name: 'salaryCurrency',
 		type: 'string',
 		default: '',
-		placeholder: 'USD',
+		placeholder: 'e.g. USD',
 		displayOptions: {
 			show: {
 				resource: ['feed'],
@@ -568,7 +586,7 @@ export const feedDescription: INodeProperties[] = [
 					{ name: 'Closed', value: 'closed' },
 					{ name: 'Expired', value: 'expired' },
 				],
-				description: 'Return closed or expired jobs instead of active ones',
+				description: 'Whether to return closed or expired jobs instead of active ones',
 			},
 			{
 				displayName: 'Include',
@@ -640,7 +658,7 @@ export const feedDescription: INodeProperties[] = [
 					{ name: 'Closed', value: 'closed' },
 					{ name: 'Expired', value: 'expired' },
 				],
-				description: 'Export closed or expired jobs instead of active ones',
+				description: 'Whether to export closed or expired jobs instead of active ones',
 			},
 			{
 				displayName: 'Limit',
@@ -655,4 +673,17 @@ export const feedDescription: INodeProperties[] = [
 			},
 		],
 	},
+	simplifyProperty({
+		show: {
+			resource: ['feed'],
+			operation: ['list', 'get', 'create', 'update', 'getJobs'],
+		},
+	}),
+	simplifyProperty({
+		show: {
+			resource: ['feed'],
+			operation: ['export'],
+			format: ['json'],
+		},
+	}),
 ];

@@ -1,7 +1,8 @@
 import type { INodeProperties } from 'n8n-workflow';
-import { checkError, prepareJobGetRequest, prepareJobSearchRequest, unwrapData } from '../shared/hooks';
+import { checkError, maybeSimplify, prepareJobGetRequest, prepareJobSearchRequest, unwrapData } from '../shared/hooks';
 import { bordfeedPagination } from '../shared/paginate';
 import { REMOTE_REGION_VALUES, ROLE_FAMILY_VALUES } from '../shared/constants';
+import { simplifyProperty } from '../shared/simplify';
 
 const showOnlyForJob = {
 	resource: ['job'],
@@ -51,14 +52,14 @@ export const jobDescription: INodeProperties[] = [
 						preSend: [prepareJobSearchRequest],
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
 					},
 				},
 			},
 			{
 				name: 'Get',
 				value: 'get',
-				action: 'Get a job',
+				action: 'Get job',
 				description: 'Get a job by ID. Fetching a new full job costs 1 credit, charged once per organization.',
 				routing: {
 					request: {
@@ -69,7 +70,7 @@ export const jobDescription: INodeProperties[] = [
 						preSend: [prepareJobGetRequest],
 					},
 					output: {
-						postReceive: [checkError, unwrapData],
+						postReceive: [checkError, unwrapData, maybeSimplify],
 					},
 				},
 			},
@@ -84,6 +85,7 @@ export const jobDescription: INodeProperties[] = [
 		displayOptions: {
 			show: showOnlyForJobSearch,
 		},
+		placeholder: 'e.g. senior react engineer',
 		description: 'Keywords to search for, for example senior react engineer',
 	},
 	{
@@ -92,6 +94,7 @@ export const jobDescription: INodeProperties[] = [
 		type: 'string',
 		default: '',
 		required: true,
+		placeholder: 'e.g. 01JABC...',
 		displayOptions: {
 			show: showOnlyForJobGet,
 		},
@@ -213,7 +216,7 @@ export const jobDescription: INodeProperties[] = [
 				name: 'salaryCurrency',
 				type: 'string',
 				default: '',
-				placeholder: 'USD',
+				placeholder: 'e.g. USD',
 				description: 'ISO 4217 currency code of the posted pay',
 			},
 			{
@@ -265,4 +268,10 @@ export const jobDescription: INodeProperties[] = [
 			},
 		],
 	},
+	simplifyProperty({
+		show: {
+			resource: ['job'],
+			operation: ['search', 'get'],
+		},
+	}),
 ];

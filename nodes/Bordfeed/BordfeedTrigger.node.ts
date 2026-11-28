@@ -1,4 +1,5 @@
 import {
+	NodeApiError,
 	NodeConnectionTypes,
 	type IDataObject,
 	type INodeExecutionData,
@@ -6,6 +7,7 @@ import {
 	type INodeTypeDescription,
 	type IPollFunctions,
 	type IN8nHttpFullResponse,
+	type JsonObject,
 } from 'n8n-workflow';
 import { BASE_URL, DEFAULT_HEADERS } from './shared/constants';
 import { toBordfeedError } from './shared/errors';
@@ -13,9 +15,11 @@ import { locatorValue, searchFeeds } from './shared/listSearch';
 import { paginateCursorOrOffset, type BordfeedPage } from './shared/paginate';
 import {
 	idempotencyKey,
+	laterTimestamp,
 	maxJobTimestamp,
 	mergeSeenIds,
 	subtractOverlap,
+	type FeedContinuation,
 	type FeedTriggerState,
 	type SinceField,
 } from './shared/watermark';
@@ -30,6 +34,18 @@ function isRecord(value: unknown): value is IDataObject {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function readContinuation(value: unknown): FeedContinuation | undefined {
+	if (!isRecord(value)) {
+		return undefined;
+	}
+	return {
+		cursor: typeof value.cursor === 'string' && value.cursor.length > 0 ? value.cursor : undefined,
+		offset: typeof value.offset === 'number' ? value.offset : undefined,
+		since: typeof value.since === 'string' ? value.since : undefined,
+		maxTimestamp: typeof value.maxTimestamp === 'string' ? value.maxTimestamp : undefined,
+	};
+}
+
 function readState(value: unknown, sinceField: SinceField): FeedTriggerState | undefined {
 	if (!isRecord(value)) {
 		return undefined;
@@ -37,15 +53,30 @@ function readState(value: unknown, sinceField: SinceField): FeedTriggerState | u
 	if (value.sinceField !== sinceField || typeof value.watermark !== 'string') {
 		return undefined;
 	}
+	const continuation = readContinuation(value.continuation);
 	return {
 		watermark: value.watermark,
 		sinceField,
 		seen: Array.isArray(value.seen) ? value.seen.map(String) : [],
+		...(continuation ? { continuation } : {}),
 	};
 }
 
 function jobIds(jobs: IDataObject[]): string[] {
 	return jobs.map((job) => job.id).filter((id): id is string => typeof id === 'string');
+}
+
+// A saved position that relies on the shared marker is only valid with a cursor or offset, because the marker has moved.
+function isResumable(continuation: FeedContinuation | undefined): continuation is FeedContinuation {
+	if (continuation === undefined) {
+		return false;
+	}
+	return continuation.since !== 'last_poll' || continuation.cursor !== undefined || continuation.offset !== undefined;
+}
+
+function isCursorRejected(error: unknown): boolean {
+	const httpCode = isRecord(error) ? error.httpCode : undefined;
+	return httpCode === '400' || httpCode === '422';
 }
 
 // TODO(sort=newest): when sort=newest with next_cursor is live for search feeds (PR #1712), use it so search-feed polls page in time order. Until then search feeds page by offset and stop at 10000.
@@ -135,7 +166,7 @@ export class BordfeedTrigger implements INodeType {
 						name: 'useSharedLastPoll',
 						type: 'boolean',
 						default: false,
-						description: 'Whether to ask Bordfeed for jobs since the feed shared last_poll marker',
+						description: 'Whether this trigger reads jobs since the feed shared last_poll marker. Either way, every successful first-page poll moves the marker.',
 					},
 					{
 						displayName: 'Shared Marker Warning',
@@ -148,7 +179,7 @@ export class BordfeedTrigger implements INodeType {
 							},
 						},
 						// eslint-disable-next-line n8n-nodes-base/node-param-description-lowercase-first-char -- Keep the exact API parameter name lowercase.
-						description: 'since=last_poll is shared by every consumer of this feed (webhooks, email digests, exports, MCP poll_feed, other pollers). Turning this on means this trigger and those consumers take new jobs from each other. Leave off unless this workflow is the only consumer.',
+						description: 'since=last_poll is shared by every consumer of this feed (webhooks, email digests, exports, MCP poll_feed, other pollers). Every successful first-page poll moves the marker, with this option on or off. This option only controls whether this trigger reads from the marker. Turning it on means this trigger and those consumers take new jobs from each other. Leave it off unless this workflow is the only consumer. Leaving it off does not stop this trigger from moving the marker.',
 					},
 				],
 			},
@@ -179,6 +210,7 @@ export class BordfeedTrigger implements INodeType {
 			qs: IDataObject,
 			page: number,
 			keyWatermark: string,
+			keyScope: string,
 		): Promise<BordfeedPage<IDataObject>> => {
 			const response = (await this.helpers.httpRequestWithAuthentication.call(this, 'bordfeedApi', {
 				baseURL: BASE_URL,
@@ -187,7 +219,7 @@ export class BordfeedTrigger implements INodeType {
 				qs,
 				headers: {
 					...DEFAULT_HEADERS,
-					'Idempotency-Key': idempotencyKey(feedId, keyWatermark, page),
+					'Idempotency-Key': idempotencyKey(feedId, keyWatermark, keyScope, page),
 				},
 				arrayFormat: 'repeat',
 				json: true,
@@ -208,7 +240,7 @@ export class BordfeedTrigger implements INodeType {
 
 		if (this.getMode() === 'manual') {
 			const keyWatermark = new Date().toISOString();
-			const page = await requestJobs({ limit: 5 }, 1, keyWatermark);
+			const page = await requestJobs({ limit: 5 }, 1, keyWatermark, 'manual');
 			if (page.data.length === 0) {
 				return null;
 			}
@@ -219,69 +251,141 @@ export class BordfeedTrigger implements INodeType {
 		const currentFeeds = isRecord(staticData.feeds) ? staticData.feeds : {};
 		const previousState = readState(currentFeeds[feedId], sinceField);
 		const firstPoll = previousState === undefined;
+		// On the first poll this is the activation time. Later polls keep the saved watermark.
 		const watermarkBase = previousState?.watermark ?? new Date().toISOString();
-
-		if (firstPoll && !emitOnFirstPoll) {
-			const page = await requestJobs({ limit: 1 }, 1, watermarkBase);
-			const watermark = maxJobTimestamp(page.data, sinceField) ?? watermarkBase;
-			const nextState: FeedTriggerState = {
-				watermark,
-				sinceField,
-				seen: jobIds(page.data),
-			};
+		// The sequence changes Idempotency-Key between successful polls, so a watermark that stays put does not replay a cached response.
+		const pollSequence = typeof staticData.pollSequence === 'number' ? staticData.pollSequence : 0;
+		const keyScope = `s${pollSequence}`;
+		const saveState = (nextState: FeedTriggerState): void => {
 			staticData.feeds = {
 				...currentFeeds,
 				[feedId]: nextState,
 			};
+			staticData.pollSequence = pollSequence + 1;
+		};
+
+		if (firstPoll && !emitOnFirstPoll) {
+			// The first page only seeds seen ids. Its job timestamps are ignored, so an old search best match cannot become the watermark.
+			const page = await requestJobs({ limit: 1 }, 1, watermarkBase, keyScope);
+			saveState({
+				watermark: watermarkBase,
+				sinceField,
+				seen: jobIds(page.data),
+			});
 			return null;
 		}
 
-		let fetchedCount = 0;
-		const since = firstPoll ? undefined : subtractOverlap(watermarkBase);
-		const result = await paginateCursorOrOffset<IDataObject>({
-			fetchPage: async (token) => {
-				const remaining = Math.max(maxJobsPerPoll - fetchedCount, 1);
-				const qs: IDataObject = {
-					limit: Math.min(100, remaining),
-					since_field: sinceField,
-				};
-				if (useSharedLastPoll) {
-					if (token.page === 1) {
-						qs.since = 'last_poll';
-					}
-				} else if (since !== undefined) {
-					qs.since = since;
-				}
-				const page = await requestJobs(qs, token.page, watermarkBase);
-				fetchedCount += page.data.length;
-				return page;
-			},
-			limit: maxJobsPerPoll,
-			maxPages: 200,
-			onTruncated: () => {
-				this.logger.warn('Search feeds stop at offset 10000; narrow the feed filters to see more.');
-			},
-		});
-
 		const seenBefore = new Set(previousState?.seen ?? []);
+		const savedPosition = previousState?.continuation;
+		const continuation = isResumable(savedPosition) ? savedPosition : undefined;
+
+		const runWindow = async (resume: FeedContinuation | undefined, restart: boolean) => {
+			const since = resume !== undefined
+				? resume.since
+				: useSharedLastPoll
+					? 'last_poll'
+					: firstPoll
+						? undefined
+						: subtractOverlap(watermarkBase);
+			const sharedSince = since === 'last_poll';
+			const windowScope = restart ? `${keyScope}r` : keyScope;
+			const countedIds = new Set<string>();
+			let newCount = 0;
+			const result = await paginateCursorOrOffset<IDataObject>({
+				start: { cursor: resume?.cursor, offset: resume?.offset },
+				fetchPage: async (token) => {
+					const remaining = Math.max(maxJobsPerPoll - newCount, 1);
+					const qs: IDataObject = {
+						limit: Math.min(100, remaining),
+						since_field: sinceField,
+					};
+					if (token.cursor !== undefined) {
+						qs.cursor = token.cursor;
+					} else if (token.offset !== undefined) {
+						qs.offset = token.offset;
+					}
+					if (sharedSince) {
+						// The shared marker moves on the first page, so only a fresh window sends since=last_poll.
+						if (token.page === 1 && resume === undefined) {
+							qs.since = 'last_poll';
+						}
+					} else if (since !== undefined) {
+						qs.since = since;
+					}
+					return requestJobs(qs, token.page, watermarkBase, windowScope);
+				},
+				limit: maxJobsPerPoll,
+				// Only new jobs count toward the cap. Already-emitted jobs do not use up the budget.
+				countsTowardLimit: (job) => {
+					const id = job.id;
+					if (typeof id === 'string') {
+						if (seenBefore.has(id) || countedIds.has(id)) {
+							return false;
+						}
+						countedIds.add(id);
+					}
+					newCount += 1;
+					return true;
+				},
+				maxPages: 200,
+				onTruncated: () => {
+					this.logger.warn('Search feeds stop at offset 10000; narrow the feed filters to see more.');
+				},
+			});
+			return {
+				result,
+				since,
+				windowMax: laterTimestamp(resume?.maxTimestamp, maxJobTimestamp(result.items, sinceField)),
+			};
+		};
+
+		let fetched: Awaited<ReturnType<typeof runWindow>>;
+		try {
+			fetched = await runWindow(continuation, false);
+		} catch (error) {
+			if (continuation === undefined || !isCursorRejected(error)) {
+				throw error instanceof NodeApiError ? error : new NodeApiError(this.getNode(), error as JsonObject);
+			}
+			this.logger.warn('Bordfeed rejected the saved poll position. Starting a new window from the watermark.');
+			fetched = await runWindow(undefined, true);
+		}
+		const { result, since, windowMax } = fetched;
+
+		const emittedSet = new Set<string>();
 		const emittedJobs = result.items.filter((job) => {
 			const id = job.id;
-			return typeof id !== 'string' || !seenBefore.has(id);
+			if (typeof id !== 'string') {
+				return true;
+			}
+			if (seenBefore.has(id) || emittedSet.has(id)) {
+				return false;
+			}
+			emittedSet.add(id);
+			return true;
 		});
 		const emittedIds = jobIds(emittedJobs);
 
+		// A poll that stopped early keeps the watermark and saves its place. Only a drained window moves the watermark.
 		let nextWatermark = watermarkBase;
-		if (!useSharedLastPoll && result.exhausted) {
-			const maxTimestamp = maxJobTimestamp(result.items, sinceField);
-			if (maxTimestamp !== undefined && new Date(maxTimestamp).getTime() > new Date(nextWatermark).getTime()) {
-				nextWatermark = maxTimestamp;
+		if (!useSharedLastPoll && result.exhausted && windowMax !== undefined) {
+			if (new Date(windowMax).getTime() > new Date(nextWatermark).getTime()) {
+				nextWatermark = windowMax;
 			}
 		}
-		if (!result.exhausted) {
+		const stoppedEarly = !result.exhausted && !result.truncated;
+		if (stoppedEarly) {
 			this.logger.warn(
-				'The poll reached its job or page limit before pagination finished. The watermark was kept so the next poll re-reads the window. Use a shorter poll interval or a higher cap.',
+				'The poll reached its job or page limit before pagination finished. The next poll resumes from where this one stopped.',
 			);
 		}
+		const nextContinuation: FeedContinuation | undefined = stoppedEarly
+			? {
+					cursor: result.nextCursor,
+					offset: result.nextOffset,
+					since,
+					maxTimestamp: windowMax,
+				}
+			: undefined;
 
 		const nextSeen = mergeSeenIds(
 			previousState?.seen ?? [],
@@ -290,15 +394,12 @@ export class BordfeedTrigger implements INodeType {
 			sinceField,
 			subtractOverlap(nextWatermark),
 		);
-		const nextState: FeedTriggerState = {
+		saveState({
 			watermark: nextWatermark,
 			sinceField,
 			seen: nextSeen,
-		};
-		staticData.feeds = {
-			...currentFeeds,
-			[feedId]: nextState,
-		};
+			...(nextContinuation ? { continuation: nextContinuation } : {}),
+		});
 
 		if (emittedJobs.length === 0) {
 			return null;

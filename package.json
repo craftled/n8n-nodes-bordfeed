@@ -4,8 +4,18 @@
   "description": "n8n nodes for the Bordfeed job data API: search jobs, manage feeds, and trigger on new jobs.",
   "license": "MIT",
   "homepage": "https://bordfeed.com/docs",
-  "keywords": ["n8n-community-node-package", "n8n", "bordfeed", "jobs", "job-feed"],
-  "author": { "name": "Bordfeed", "url": "https://bordfeed.com", "email": "hi@tomaslau.com" },
+  "keywords": [
+    "n8n-community-node-package",
+    "n8n",
+    "bordfeed",
+    "jobs",
+    "job-feed"
+  ],
+  "author": {
+    "name": "Bordfeed",
+    "url": "https://bordfeed.com",
+    "email": "support@bordfeed.com"
+  },
   "scripts": {
     "build": "n8n-node build",
     "build:watch": "tsc --watch",
@@ -15,11 +25,16 @@
     "release": "n8n-node release",
     "test": "vitest run"
   },
-  "files": ["dist"],
+  "files": [
+    "dist",
+    "!dist/tsconfig.tsbuildinfo"
+  ],
   "n8n": {
     "n8nNodesApiVersion": 1,
     "strict": true,
-    "credentials": ["dist/credentials/BordfeedApi.credentials.js"],
+    "credentials": [
+      "dist/credentials/BordfeedApi.credentials.js"
+    ],
     "nodes": [
       "dist/nodes/Bordfeed/Bordfeed.node.js",
       "dist/nodes/Bordfeed/BordfeedTrigger.node.js"
@@ -33,5 +48,7 @@
     "typescript": "5.9.2",
     "vitest": "^3.2.4"
   },
-  "peerDependencies": { "n8n-workflow": "*" }
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  }
 }

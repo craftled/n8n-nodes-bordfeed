@@ -12,6 +12,11 @@ export interface PageToken {
 	page: number;
 }
 
+export interface PageStart {
+	cursor?: string;
+	offset?: number;
+}
+
 export interface BordfeedPage<T> {
 	data: T[];
 	pagination?: {
@@ -29,11 +34,16 @@ export interface BordfeedPaginationResult<T> {
 	truncated: boolean;
 	stoppedAtLimit: boolean;
 	hitPageCap: boolean;
+	// Set when paging stopped early. Pass them as `start` to resume.
+	nextCursor?: string;
+	nextOffset?: number;
 }
 
 interface PaginateOptions<T> {
 	fetchPage: (token: PageToken) => Promise<BordfeedPage<T>>;
+	start?: PageStart;
 	limit?: number;
+	countsTowardLimit?: (item: T) => boolean;
 	maxPages?: number;
 	onTruncated?: () => void;
 }
@@ -42,81 +52,95 @@ interface PaginateOptions<T> {
 export async function paginateCursorOrOffset<T>(options: PaginateOptions<T>): Promise<BordfeedPaginationResult<T>> {
 	const maxPages = options.maxPages ?? 200;
 	const items: T[] = [];
-	let cursor: string | undefined;
-	let offset: number | undefined;
+	let cursor = options.start?.cursor;
+	let offset = options.start?.offset;
+	let counted = 0;
 	let page = 1;
-	let truncated = false;
-	let stoppedAtLimit = false;
 
-	while (page <= maxPages) {
+	for (;;) {
 		const response = await options.fetchPage({ page, cursor, offset });
-		const remaining = options.limit === undefined ? undefined : Math.max(options.limit - items.length, 0);
-		if (remaining === undefined) {
-			items.push(...response.data);
-		} else {
-			items.push(...response.data.slice(0, remaining));
+		let overflow = false;
+		for (const item of response.data) {
+			if (options.limit !== undefined && counted >= options.limit) {
+				overflow = true;
+				break;
+			}
+			items.push(item);
+			if (options.countsTowardLimit?.(item) ?? true) {
+				counted += 1;
+			}
 		}
 
 		const pagination = response.pagination;
 		if (pagination?.truncated) {
-			truncated = true;
 			options.onTruncated?.();
 			return {
 				items,
 				pageCount: page,
 				exhausted: false,
-				truncated,
-				stoppedAtLimit,
+				truncated: true,
+				stoppedAtLimit: false,
 				hitPageCap: false,
 			};
 		}
 
-		const hasNextCursor = typeof pagination?.next_cursor === 'string' && pagination.next_cursor.length > 0;
-		const hasNextOffset = typeof pagination?.next_offset === 'number';
-		if ((hasNextCursor || hasNextOffset) && options.limit !== undefined && items.length >= options.limit) {
-			stoppedAtLimit = true;
+		// The cap cut this page short. Resume at this page so the dropped jobs are fetched again.
+		if (overflow) {
 			return {
 				items,
 				pageCount: page,
 				exhausted: false,
-				truncated,
-				stoppedAtLimit,
+				truncated: false,
+				stoppedAtLimit: true,
+				hitPageCap: false,
+				nextCursor: cursor,
+				nextOffset: offset,
+			};
+		}
+
+		const nextCursor = typeof pagination?.next_cursor === 'string' && pagination.next_cursor.length > 0 ? pagination.next_cursor : undefined;
+		const nextOffset = typeof pagination?.next_offset === 'number' ? pagination.next_offset : undefined;
+		if (nextCursor === undefined && nextOffset === undefined) {
+			return {
+				items,
+				pageCount: page,
+				exhausted: true,
+				truncated: false,
+				stoppedAtLimit: false,
 				hitPageCap: false,
 			};
 		}
 
-		if (hasNextCursor) {
-			cursor = pagination?.next_cursor as string;
-			offset = undefined;
-			page += 1;
-			continue;
+		if (options.limit !== undefined && counted >= options.limit) {
+			return {
+				items,
+				pageCount: page,
+				exhausted: false,
+				truncated: false,
+				stoppedAtLimit: true,
+				hitPageCap: false,
+				nextCursor,
+				nextOffset,
+			};
 		}
 
-		if (hasNextOffset) {
-			offset = pagination?.next_offset as number;
-			cursor = undefined;
-			page += 1;
-			continue;
+		if (page >= maxPages) {
+			return {
+				items,
+				pageCount: page,
+				exhausted: false,
+				truncated: false,
+				stoppedAtLimit: false,
+				hitPageCap: true,
+				nextCursor,
+				nextOffset,
+			};
 		}
 
-		return {
-			items,
-			pageCount: page,
-			exhausted: true,
-			truncated,
-			stoppedAtLimit,
-			hitPageCap: false,
-		};
+		cursor = nextCursor;
+		offset = nextCursor === undefined ? nextOffset : undefined;
+		page += 1;
 	}
-
-	return {
-		items,
-		pageCount: maxPages,
-		exhausted: false,
-		truncated,
-		stoppedAtLimit,
-		hitPageCap: true,
-	};
 }
 
 function pageFromBody(body: unknown): BordfeedPage<IDataObject> {

@@ -43,11 +43,11 @@ Feed Get Jobs honors **Return All** and **Limit**. Feed Export supports JSON, CS
 
 **Bordfeed Trigger** polls a saved feed for new jobs. By default the first activated poll records a starting point and does not emit the existing feed history. You can enable **Emit on First Poll** if you want that history, bounded by **Max Jobs Per Poll**.
 
-The trigger keeps an ISO timestamp watermark and a bounded set of seen job IDs in n8n workflow static data, keyed by feed ID. Later polls request jobs since shortly before the watermark. The overlap absorbs clock skew and same-timestamp ties, while the seen IDs prevent duplicates. Polling follows `next_cursor` when the API returns one and otherwise follows `next_offset`.
+The trigger keeps an ISO timestamp watermark and a bounded set of seen job IDs in n8n workflow static data, keyed by feed ID. Later polls request jobs since shortly before the watermark. The overlap absorbs clock skew and same-timestamp ties, while the seen IDs prevent duplicates. Polling follows `next_cursor` when the API returns one and otherwise follows `next_offset`. If a poll stops at **Max Jobs Per Poll** or the page limit, the trigger saves its place and the next poll resumes there, so a burst larger than the cap drains over later polls. Only new jobs count toward the cap. The watermark moves forward once a window is fully read.
 
 Polling returns full jobs. Each new job costs 1 credit, charged once per organization. **Max Jobs Per Poll** bounds how much one poll can fetch.
 
-**Use Shared Last Poll** is off by default. The API `last_poll` marker is shared by every consumer of a feed, including webhooks, email digests, exports, MCP polling, and other pollers. Turning the option on means this trigger and those consumers can take new jobs from each other. Leave it off unless this workflow is the only consumer of the feed.
+**Use Shared Last Poll** is off by default. Every successful first-page poll moves the API `last_poll` marker, whether or not this option is on. The marker is shared by every consumer of a feed, including webhooks, email digests, exports, MCP polling, and other pollers. This option only controls whether this trigger reads jobs since `last_poll`. Turning it on means this trigger and those consumers can take new jobs from each other. Leave it off unless this workflow is the only consumer of the feed. Leaving it off does not stop this trigger from moving the marker.
 
 ## Errors
 

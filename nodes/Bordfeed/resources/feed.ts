@@ -549,7 +549,7 @@ export const feedDescription: INodeProperties[] = [
 				name: 'since',
 				type: 'dateTime',
 				default: '',
-				description: 'Only jobs newer than this ISO timestamp. Manual polls with no since do not use the shared last_poll marker.',
+				description: 'Only jobs newer than this ISO timestamp. The first page of any Get Jobs request moves the feed shared last_poll marker, even when since is set.',
 			},
 			{
 				displayName: 'Since Field',

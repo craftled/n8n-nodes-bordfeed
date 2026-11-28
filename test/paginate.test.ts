@@ -1,6 +1,8 @@
 import './setup';
 import { describe, expect, it, vi } from 'vitest';
-import { paginateCursorOrOffset, type PageToken } from '../nodes/Bordfeed/shared/paginate';
+import type { DeclarativeRestApiSettings, IDataObject, IExecutePaginationFunctions } from 'n8n-workflow';
+import { bordfeedPagination, paginateCursorOrOffset, type PageToken } from '../nodes/Bordfeed/shared/paginate';
+import { feedJobsPage, job } from './helpers';
 
 function page(ids: string[], nextCursor: string | null = null, nextOffset: number | null = null, truncated = false) {
 	return {
@@ -103,5 +105,85 @@ describe('cursor or offset paginator', () => {
 		});
 		expect(result.hitPageCap).toBe(true);
 		expect(result.pageCount).toBe(2);
+	});
+
+	it('resumes from a saved start cursor', async () => {
+		const calls: PageToken[] = [];
+		const result = await paginateCursorOrOffset({
+			start: { cursor: 'c5' },
+			fetchPage: async (token) => {
+				calls.push(token);
+				return page(['6'], null);
+			},
+		});
+		expect(calls).toEqual([{ page: 1, cursor: 'c5', offset: undefined }]);
+		expect(result.items.map((item) => item.id)).toEqual(['6']);
+		expect(result.exhausted).toBe(true);
+	});
+
+	it('returns the next cursor when the limit stops paging early', async () => {
+		const result = await paginateCursorOrOffset({
+			limit: 1,
+			fetchPage: async () => page(['1'], 'c2'),
+		});
+		expect(result.stoppedAtLimit).toBe(true);
+		expect(result.exhausted).toBe(false);
+		expect(result.nextCursor).toBe('c2');
+		expect(result.nextOffset).toBeUndefined();
+	});
+
+	it('returns the next offset when the page cap stops paging early', async () => {
+		const result = await paginateCursorOrOffset({
+			maxPages: 1,
+			fetchPage: async () => page(['1'], null, 20),
+		});
+		expect(result.hitPageCap).toBe(true);
+		expect(result.nextOffset).toBe(20);
+	});
+
+	it('resumes at the current page when a page overflows the limit, so no job is skipped', async () => {
+		const result = await paginateCursorOrOffset({
+			start: { cursor: 'c1' },
+			limit: 2,
+			fetchPage: async () => page(['a', 'b', 'c'], 'c2'),
+		});
+		expect(result.items.map((item) => item.id)).toEqual(['a', 'b']);
+		expect(result.stoppedAtLimit).toBe(true);
+		expect(result.nextCursor).toBe('c1');
+	});
+
+	it('counts only items the predicate accepts toward the limit', async () => {
+		const pages = [page(['skip', 'skip'], 'c2'), page(['x', 'y'])];
+		const result = await paginateCursorOrOffset({
+			limit: 2,
+			countsTowardLimit: (item) => item.id !== 'skip',
+			fetchPage: async () => pages.shift() ?? page([]),
+		});
+		expect(result.items.map((item) => item.id)).toEqual(['skip', 'skip', 'x', 'y']);
+		expect(result.exhausted).toBe(true);
+	});
+});
+
+describe('bordfeedPagination', () => {
+	it('follows cursors through makeRoutingRequest and returns every job', async () => {
+		const pages = [feedJobsPage([job('1')], 'c2'), feedJobsPage([job('2')])];
+		const sentQs: IDataObject[] = [];
+		const context = {
+			makeRoutingRequest: vi.fn(async (requestOptions: { options: { qs: IDataObject } }) => {
+				sentQs.push(requestOptions.options.qs);
+				return [{ json: pages.shift() ?? feedJobsPage([]) }];
+			}),
+			logger: { warn: vi.fn() },
+		};
+		const requestOptions = { options: { qs: { status: 'open' } }, postReceive: [] };
+		const result = await bordfeedPagination.call(
+			context as unknown as IExecutePaginationFunctions,
+			requestOptions as unknown as DeclarativeRestApiSettings.ResultOptions,
+		);
+		expect(result.map((item) => item.json.id)).toEqual(['1', '2']);
+		expect(sentQs).toEqual([
+			{ status: 'open', limit: 100 },
+			{ status: 'open', limit: 100, cursor: 'c2' },
+		]);
 	});
 });

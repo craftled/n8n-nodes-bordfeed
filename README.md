@@ -1,0 +1,68 @@
+# n8n-nodes-bordfeed
+
+This package adds Bordfeed nodes to n8n. Use them to search job data, manage saved feeds, export feed jobs, and start workflows when new jobs appear in a feed. Learn more at [Bordfeed](https://bordfeed.com) and review current plan details at [Bordfeed pricing](https://bordfeed.com/pricing).
+
+## Installation
+
+Install the package in n8n through the community nodes settings:
+
+```text
+n8n-nodes-bordfeed
+```
+
+For self-hosted n8n, open **Settings**, then **Community Nodes**, enter the package name, and install it. Restart n8n if your version asks you to.
+
+## Credentials
+
+1. Sign up at [Bordfeed](https://bordfeed.com/?utm_source=n8n).
+2. Open the Bordfeed dashboard and create an API key under API Keys.
+3. In n8n, create **Bordfeed API** credentials and paste the key.
+
+The credential test calls `GET /billing/balance`. It is an authenticated read and does not charge job credits. Requests authenticate with `Authorization: Bearer <apiKey>`.
+
+## Operations
+
+| Resource | Operation | Endpoint |
+| --- | --- | --- |
+| Job | Search | `GET /jobs` |
+| Job | Get | `GET /jobs/{id}` |
+| Feed | List | `GET /feeds` |
+| Feed | Get | `GET /feeds/{id}` |
+| Feed | Create | `POST /feeds` |
+| Feed | Update | `PATCH /feeds/{id}` |
+| Feed | Get Jobs | `GET /feeds/{id}/jobs` |
+| Feed | Export | `GET /feeds/{id}/export` |
+
+Job Search supports keywords plus company, location, workplace type, country, role family, remote region, salary, and ingestion-time filters. It pages with the cursor or offset returned by the API when **Return All** is enabled.
+
+Feed Create can use common filter fields, a plain-language description, or a template ID. Use Filters JSON for filter fields not shown in the form. Feed Update sends only the fields you select.
+
+Feed Get Jobs honors **Return All** and **Limit**. Feed Export supports JSON, CSV, HTML, and Markdown. JSON exports return one n8n item per job. Other formats return one item with `format` and `content`.
+
+## Trigger
+
+**Bordfeed Trigger** polls a saved feed for new jobs. By default the first activated poll records a starting point and does not emit the existing feed history. You can enable **Emit on First Poll** if you want that history, bounded by **Max Jobs Per Poll**.
+
+The trigger keeps an ISO timestamp watermark and a bounded set of seen job IDs in n8n workflow static data, keyed by feed ID. Later polls request jobs since shortly before the watermark. The overlap absorbs clock skew and same-timestamp ties, while the seen IDs prevent duplicates. Polling follows `next_cursor` when the API returns one and otherwise follows `next_offset`.
+
+Polling returns full jobs. Each new job costs 1 credit, charged once per organization. **Max Jobs Per Poll** bounds how much one poll can fetch.
+
+**Use Shared Last Poll** is off by default. The API `last_poll` marker is shared by every consumer of a feed, including webhooks, email digests, exports, MCP polling, and other pollers. Turning the option on means this trigger and those consumers can take new jobs from each other. Leave it off unless this workflow is the only consumer of the feed.
+
+## Errors
+
+The nodes surface the API error message and request ID when available. Insufficient credit errors include the top-up link returned by the API. Rate limit errors include the retry delay returned by the API, so the next scheduled poll or workflow retry can continue later.
+
+## Compatibility
+
+This package uses n8n nodes API version 1 and follows the current `@n8n/node-cli` starter requirements. It has no runtime dependencies.
+
+## Resources
+
+- [Bordfeed documentation](https://bordfeed.com/docs)
+- [Bordfeed OpenAPI document](https://bordfeed.com/api/openapi.json)
+- [Bordfeed pricing](https://bordfeed.com/pricing)
+
+## License
+
+[MIT](LICENSE.md)

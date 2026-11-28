@@ -23,7 +23,13 @@ function asDataObject(value: unknown): IDataObject {
 }
 
 function parameter(context: IExecuteSingleFunctions, name: string, fallback: unknown = undefined): unknown {
-	return context.getNodeParameter(name, fallback);
+	// n8n throws if the parameter is absent and the fallback is undefined, including
+	// fields hidden by displayOptions. Treat those as missing optional values.
+	try {
+		return context.getNodeParameter(name, fallback);
+	} catch {
+		return fallback;
+	}
 }
 
 export async function prepareJobSearchRequest(

@@ -20,7 +20,13 @@ export function jsonResponse(body: unknown, statusCode = 200, headers: IDataObje
 export function preSendContext(parameters: Record<string, unknown>) {
 	return {
 		getNodeParameter(name: string, fallbackValue?: unknown) {
-			return Object.prototype.hasOwnProperty.call(parameters, name) ? parameters[name] : fallbackValue;
+			if (Object.prototype.hasOwnProperty.call(parameters, name)) {
+				return parameters[name];
+			}
+			if (arguments.length < 2 || fallbackValue === undefined) {
+				throw new Error(`Could not get parameter "${name}"`);
+			}
+			return fallbackValue;
 		},
 		getNode() {
 			return testNode;

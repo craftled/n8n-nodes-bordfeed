@@ -30,14 +30,28 @@ The credential test calls `GET /billing/balance`. It is an authenticated read an
 | Feed | Get | `GET /feeds/{id}` |
 | Feed | Create | `POST /feeds` |
 | Feed | Update | `PATCH /feeds/{id}` |
+| Feed | Delete | `DELETE /feeds/{id}` |
 | Feed | Get Jobs | `GET /feeds/{id}/jobs` |
 | Feed | Export | `GET /feeds/{id}/export` |
+| Billing | Get Balance | `GET /billing/balance` |
 
 Job Search supports keywords plus company, location, workplace type, country, role family, remote region, salary, and ingestion-time filters. It pages with the cursor or offset returned by the API when **Return All** is enabled.
 
 Feed Create can use common filter fields, a plain-language description, or a template ID. Use Filters JSON for filter fields not shown in the form. Feed Update sends only the fields you select.
 
 Feed Get Jobs honors **Return All** and **Limit**. Feed Export supports JSON, CSV, HTML, and Markdown. JSON exports return one n8n item per job. Other formats return one item with `format` and `content`.
+
+Feed Delete permanently removes a saved feed and returns `{ "deleted": true }`. It cannot be undone.
+
+Billing Get Balance returns your current credit balance, so a workflow can check quota before a run. It does not charge job credits.
+
+**Simplify** is optional and off by default. Turn it on in Job Search, Job Get, the Feed operations, and Feed Export (JSON) to replace each item with up to 10 useful fields. Full job objects have many fields, so Simplify keeps the output short for digests and notifications. Jobs keep `id`, `title`, `company_name`, `listing_url`, `apply_url`, `workplace_type`, `location`, `salary_min_usd`, `salary_max_usd`, and `first_visible_at`. Feeds keep `id`, `name`, `enabled`, `url`, `delivery_mode`, `delivery_frequency`, `last_poll_at`, `since_field`, `created_at`, and `updated_at`. Fields that are empty are left out.
+
+## Usage
+
+**Daily jobs digest.** Use a Schedule Trigger or the Bordfeed Trigger, then optionally a Limit, then Slack and/or Gmail. The ready-made workflow in [`templates/daily-jobs-digest.json`](templates/daily-jobs-digest.json) runs at 08:00 every day, reads up to 25 jobs from a saved feed, builds a text and HTML digest, and sends it to Slack and Gmail. Import it in n8n, pick a feed, connect the accounts you use, and delete the branch you do not need.
+
+**Search then notify.** Use Job Search with a query such as `senior react engineer` and a small Limit, then send the results to Slack. Turn on Simplify to keep each message short.
 
 ## Trigger
 

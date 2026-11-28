@@ -5,6 +5,7 @@ import type {
 	INodeExecutionData,
 	IN8nHttpFullResponse,
 } from 'n8n-workflow';
+import { NodeOperationError } from 'n8n-workflow';
 import {
 	buildFeedCreateBody,
 	buildFeedExportQuery,
@@ -22,13 +23,24 @@ function asDataObject(value: unknown): IDataObject {
 		: {};
 }
 
+function isMissingParameterError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return message.startsWith('Could not get parameter');
+}
+
 function parameter(context: IExecuteSingleFunctions, name: string, fallback: unknown = undefined): unknown {
 	// n8n throws if the parameter is absent and the fallback is undefined, including
-	// fields hidden by displayOptions. Treat those as missing optional values.
+	// fields hidden by displayOptions. Only that missing-parameter throw is optional.
 	try {
 		return context.getNodeParameter(name, fallback);
-	} catch {
-		return fallback;
+	} catch (error) {
+		if (isMissingParameterError(error)) {
+			return fallback;
+		}
+		throw new NodeOperationError(
+			context.getNode(),
+			error instanceof Error ? error.message : String(error),
+		);
 	}
 }
 

@@ -130,15 +130,39 @@ describe('Feed operations', () => {
 		expect(output.map((item) => item.json)).toEqual([{ id: 'job-1' }, { id: 'job-2' }]);
 	});
 
-	it('does not mark mode-specific create fields as required', () => {
-		const description = new Bordfeed().description;
-		const fields = description.properties.filter(
-			(property) => property.name === 'description' || property.name === 'templateId',
+	it('creates a description feed when templateId is absent from the parameters', async () => {
+		const request = await prepareFeedCreateRequest.call(
+			preSendContext({
+				mode: 'description',
+				name: 'Remote engineers',
+				description: 'remote software engineer jobs',
+			}) as never,
+			{ url: '/feeds' },
 		);
-		expect(fields.length).toBeGreaterThan(0);
-		for (const field of fields) {
-			expect(field.required).not.toBe(true);
-		}
+		expect(request.body).toMatchObject({
+			name: 'Remote engineers',
+			description: 'remote software engineer jobs',
+		});
+		expect(request.body).not.toHaveProperty('template_id');
+	});
+
+
+	it('propagates non-missing parameter errors from getNodeParameter', async () => {
+		const context = preSendContext({
+			mode: 'description',
+			name: 'Remote engineers',
+			description: 'remote software engineer jobs',
+		});
+		const original = context.getNodeParameter;
+		context.getNodeParameter = (name: string, fallbackValue?: unknown) => {
+			if (name === 'filtersJson') {
+				throw new Error('Invalid expression');
+			}
+			return original.call(context, name, fallbackValue);
+		};
+		await expect(
+			prepareFeedCreateRequest.call(context as never, { url: '/feeds' }),
+		).rejects.toThrow('Invalid expression');
 	});
 
 });

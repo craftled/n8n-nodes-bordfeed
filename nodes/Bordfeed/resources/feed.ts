@@ -234,6 +234,7 @@ export const feedDescription: INodeProperties[] = [
 		name: 'description',
 		type: 'string',
 		default: '',
+		required: true,
 		typeOptions: {
 			rows: 4,
 		},
@@ -251,6 +252,7 @@ export const feedDescription: INodeProperties[] = [
 		name: 'templateId',
 		type: 'string',
 		default: '',
+		required: true,
 		displayOptions: {
 			show: {
 				resource: ['feed'],
@@ -584,7 +586,7 @@ export const feedDescription: INodeProperties[] = [
 					{ name: 'Closed', value: 'closed' },
 					{ name: 'Expired', value: 'expired' },
 				],
-				description: 'Whether to return closed or expired jobs instead of active ones',
+				description: 'Return closed or expired jobs instead of active ones',
 			},
 			{
 				displayName: 'Include',
@@ -656,7 +658,7 @@ export const feedDescription: INodeProperties[] = [
 					{ name: 'Closed', value: 'closed' },
 					{ name: 'Expired', value: 'expired' },
 				],
-				description: 'Whether to export closed or expired jobs instead of active ones',
+				description: 'Export closed or expired jobs instead of active ones',
 			},
 			{
 				displayName: 'Limit',
